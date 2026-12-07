@@ -1,0 +1,722 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Black Hole Simulator</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; }
+  body { -webkit-font-smoothing: antialiased; }
+  #scene { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #hud {
+    position: fixed; left: 14px; bottom: 14px; color: #aebfd4; font-size: 12px;
+    line-height: 1.6; pointer-events: none;
+    font-variant-numeric: tabular-nums;
+    background: rgba(10, 14, 22, .55);
+    -webkit-backdrop-filter: blur(12px) saturate(140%);
+    backdrop-filter: blur(12px) saturate(140%);
+    border: 1px solid rgba(255, 255, 255, .08);
+    padding: 10px 14px; border-radius: 12px;
+  }
+  #hud b { color: #e3ecf7; font-weight: 600; }
+  #hint {
+    position: fixed; left: 50%; transform: translateX(-50%); bottom: 14px;
+    color: #8b98ad; font-size: 11px; letter-spacing: .03em; pointer-events: none;
+    background: rgba(10, 14, 22, .4);
+    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(10px);
+    border: 1px solid rgba(255, 255, 255, .06);
+    padding: 6px 14px; border-radius: 999px;
+  }
+  .lil-gui {
+    --width: 300px;
+    --background-color: rgba(10, 14, 22, .68);
+    --text-color: #c6d2e2;
+    --title-background-color: rgba(10, 14, 22, .82);
+    --title-text-color: #e3ecf7;
+    --number-color: #e8a66e;
+    --string-color: #ffc978;
+    --widget-color: rgba(255, 255, 255, .08);
+    --hover-color: rgba(255, 255, 255, .14);
+    --focus-color: rgba(255, 255, 255, .2);
+    --font-size: 11.5px;
+    --padding: 6px;
+    --spacing: 5px;
+    --widget-height: 20px;
+    --widget-border-radius: 6px;
+    --slider-knob-width: 3px;
+    z-index: 10;
+  }
+  /* !important: overrides lil-gui autoPlace inline top/right */
+  /* .root.autoPlace outranks lil-gui's injected ".lil-gui.root" rule; its
+     stylesheet loads after ours, so equal specificity would lose the cascade */
+  .lil-gui.root.autoPlace {
+    top: 14px !important; right: 14px !important; max-height: calc(100vh - 28px) !important;
+    /* transparent wrapper: only the folders are glass cards */
+    background: transparent; border: none; box-shadow: none; backdrop-filter: none;
+  }
+  /* lil-gui 0.19 only paints a background on .lil-gui.root, so move it onto
+     each folder: they become independent glass cards, no wrapper box. */
+  .lil-gui .lil-gui {
+    background: var(--background-color);
+    -webkit-backdrop-filter: blur(14px) saturate(140%);
+    backdrop-filter: blur(14px) saturate(140%);
+    border: 1px solid rgba(255, 255, 255, .08);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  .lil-gui.root > .children > .lil-gui > .title { border: none; }
+  .lil-gui.root > .children > .lil-gui { margin: 0 0 10px; }
+
+  /* ---- sliders: pill track + glowing gradient fill ----
+     (prefixed with .root.autoPlace to outrank lil-gui's injected rules) */
+  .lil-gui.root.autoPlace .controller.number .slider {
+    background: rgba(255, 255, 255, .05);
+    border-radius: 999px;
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, .5);
+  }
+  @media (hover: hover) {
+    .lil-gui.root.autoPlace .controller.number .slider:hover {
+      background: rgba(255, 255, 255, .09);
+    }
+  }
+  .lil-gui.root.autoPlace .controller.number .slider.active {
+    background: rgba(255, 255, 255, .12);
+  }
+  .lil-gui.root.autoPlace .controller.number .fill {
+    background: linear-gradient(90deg, rgba(232, 166, 110, .07), rgba(232, 166, 110, .28));
+    border-radius: 999px 0 0 999px;
+  }
+  .lil-gui.root.autoPlace .controller.number .slider.active .fill {
+    background: linear-gradient(90deg, rgba(232, 166, 110, .12), rgba(232, 166, 110, .4));
+  }
+  /* number inputs: subtle inset so they sit into the card */
+  .lil-gui.root.autoPlace .controller.number input {
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, .3);
+  }
+  .lil-gui .title {
+    letter-spacing: .04em; text-transform: uppercase; font-size: 10.5px; font-weight: 600;
+  }
+  /* hide the root title bar (redundant); folder titles remain. Trade-off:
+     clicking it was the only way to collapse the whole panel. */
+  .lil-gui.root > .title { display: none; }
+  #fallback {
+    display: none; position: fixed; inset: 0; color: #faa; place-items: center;
+    font-size: 18px; text-align: center; padding: 2rem;
+  }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<canvas id="scene"></canvas>
+<div id="hud"></div>
+<div id="hint">drag&nbsp;·&nbsp;orbit &nbsp;&nbsp; wheel&nbsp;·&nbsp;zoom</div>
+<div id="fallback">WebGL2 is required to run this simulation.</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import GUI from 'https://cdn.jsdelivr.net/npm/lil-gui@0.19.2/dist/lil-gui.esm.js';
+
+// ---------------------------------------------------------------------------
+// Physics helpers (units: G = c = 1; lengths in Schwarzschild radii r_s,
+// masses in gravitational radii M where r_s = 2M)
+// ---------------------------------------------------------------------------
+
+// Prograde ISCO radius (Bardeen 1972), a = dimensionless spin in [0, 1).
+// Returns radii in units of the gravitational radius M.
+function iscoRadiusM(a) {
+  const z1 = 1 + Math.cbrt(1 - a * a) * (Math.cbrt(1 + a) + Math.cbrt(1 - a));
+  const z2 = Math.sqrt(3 * a * a + z1 * z1);
+  return 3 + z2 - Math.sqrt((3 - z1) * (3 + z1 + 2 * z2));
+}
+
+// ---------------------------------------------------------------------------
+// Parameters
+// ---------------------------------------------------------------------------
+
+const params = {
+  // physics
+  mass: 1.0,            // scene scale in r_s (horizon radius = mass)
+  spin: 0.9,            // dimensionless Kerr spin a
+  iscoAuto: true,       // snap inner disk edge to ISCO
+  lensing: 1.0,         // light-bending strength (1 = full GR value)
+  frameDrag: 1.0,       // Lense–Thirring swirl of light & gas
+  // accretion disk
+  diskInner: 3.0,       // in units of r_s (overridden when iscoAuto)
+  diskOuter: 14.0,      // in units of r_s
+  diskThickness: 0.12,  // in units of r_s
+  diskBrightness: 2.2,
+  diskNoise: 1.6,       // texture scale
+  diskSpeed: 1.0,       // time multiplier for orbital motion
+  doppler: true,        // relativistic beaming + shift
+  beaming: 3.0,         // intensity exponent (3 for moving-source beaming)
+  // rendering
+  exposure: 1.4,
+  starBrightness: 0.8,
+  glow: 0.35,           // photon-ring halo
+  resolution: 0.85,     // render scale
+  timeScale: 1.0,
+  paused: false,
+  autoRotate: false,
+};
+
+const presets = {
+  'Schwarzschild (non-spinning)': () => {
+    Object.assign(params, { spin: 0, diskInner: 6, diskOuter: 16, diskThickness: 0.12, doppler: false, frameDrag: 0 });
+  },
+  'Gargantua-style': () => {
+    // Gargantua is a nearly-extreme Kerr hole (a ~ 0.999+); the film kept the
+    // disk nearly symmetric, so beaming is dialed down rather than the spin.
+    Object.assign(params, { spin: 0.998, diskInner: 8, diskOuter: 22, diskThickness: 0.05,
+      diskBrightness: 1.6, doppler: false, frameDrag: 0.2, beaming: 1.5, diskSpeed: 0.35 });
+  },
+  'Rapid Kerr': () => {
+    Object.assign(params, { spin: 0.998, iscoAuto: true, diskInner: 3, diskOuter: 14,
+      diskThickness: 0.1, diskBrightness: 2.6, doppler: true, beaming: 4.0, frameDrag: 1.5 });
+  },
+  'Face-on': () => {
+    camera.position.set(0.5, params.mass * 30, 0.5);
+    controls.update();
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Renderer / scene
+// ---------------------------------------------------------------------------
+
+const canvas = document.getElementById('scene');
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+  if (!renderer.capabilities.isWebGL2) throw new Error('no webgl2');
+} catch (e) {
+  document.getElementById('fallback').style.display = 'grid';
+  throw e;
+}
+
+// Detect software rasterizers (e.g. headless Chrome's SwiftShader fallback),
+// where the raymarch shader is 100-1000x slower than on a real GPU.
+const glInfo = (() => {
+  const gl = renderer.getContext();
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  return dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : 'unknown';
+})();
+const softwareGL = /swiftshader|llvmpipe|softpipe|software/i.test(glInfo);
+if (softwareGL) {
+  console.warn(`Software WebGL renderer detected (${glInfo}). The raymarch shader will be slow; ` +
+    'lower the render scale, or launch the browser with --use-angle=gl --enable-gpu.');
+}
+
+// URL overrides for headless captures & automation:
+//   ?scale=1.0   render scale override
+//   ?paused=1    start paused (skip sim clock)
+//   ?clean=1     hide GUI/HUD for clean screenshots
+const query = new URLSearchParams(location.search);
+if (query.has('scale')) {
+  const s = parseFloat(query.get('scale'));
+  if (Number.isFinite(s)) params.resolution = Math.min(Math.max(s, 0.1), 2);
+}
+if (query.has('paused')) params.paused = query.get('paused') !== '0';
+const cleanMode = query.has('clean');
+// Any other query key matching a numeric/boolean param overrides it,
+// e.g. ?spin=0&doppler=0&frameDrag=0 for a Schwarzschild-style capture.
+for (const [k, v] of query) {
+  if (k in params && !['scale', 'paused'].includes(k)) {
+    if (typeof params[k] === 'number') params[k] = parseFloat(v) || 0;
+    else if (typeof params[k] === 'boolean') params[k] = v !== '0';
+  }
+}
+
+let needsRender = true; // set when something changes while paused
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 500);
+camera.position.set(0, params.mass * 5.5, params.mass * 21);
+if (query.has('faceon')) camera.position.set(0.5, params.mass * 30, 0.5); // headless face-on captures
+
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true;
+controls.dampingFactor = 0.06;
+// No panning: the camera strictly orbits the black hole, which stays centered.
+// Screen-space pan translates the camera through space, which feels like
+// flying rather than circling the object.
+controls.enablePan = false;
+controls.minDistance = 2.5;
+controls.maxDistance = 120;
+controls.autoRotateSpeed = 0.4;
+
+// ---------------------------------------------------------------------------
+// Shader
+// ---------------------------------------------------------------------------
+
+const vertexShader = /* glsl */`
+void main() { gl_Position = vec4(position.xy, 0.999999, 1.0); }
+`;
+
+const fragmentShader = /* glsl */`
+precision highp float;
+
+uniform vec2  uResolution;
+uniform vec3  uCamPos, uCamRight, uCamUp, uCamFwd;
+uniform float uTanHalfFov, uAspect;
+uniform float uTime;
+
+uniform float uRs;          // Schwarzschild (horizon) radius in world units
+uniform float uLens;        // bending multiplier (1 = GR)
+uniform float uSpin;        // 0..1
+uniform float uFrameDrag;
+
+uniform float uDiskInner, uDiskOuter, uDiskThickness;
+uniform float uDiskBrightness, uDiskNoise, uDiskSpeed;
+uniform float uDoppler, uBeaming;
+
+uniform float uExposure, uStarBright, uGlow;
+
+const int STEPS = 240;
+
+// ---- hashing / noise -------------------------------------------------------
+
+float hash21(vec2 p) {
+  p = fract(p * vec2(233.34, 851.73));
+  p += dot(p, p + 23.45);
+  return fract(p.x * p.y);
+}
+
+float vnoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = hash21(i);
+  float b = hash21(i + vec2(1, 0));
+  float c = hash21(i + vec2(0, 1));
+  float d = hash21(i + vec2(1, 1));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+// Fixed iteration counts on purpose: a runtime octave parameter blocks
+// loop unrolling and is much slower on software rasterizers (SwiftShader).
+float fbm5(vec2 p) {
+  float v = 0.0, a = 0.5;
+  mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+  for (int i = 0; i < 5; i++) { v += a * vnoise(p); p = rot * p * 2.03; a *= 0.5; }
+  return v;
+}
+
+float fbm3(vec2 p) {
+  float v = 0.0, a = 0.5;
+  mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+  for (int i = 0; i < 3; i++) { v += a * vnoise(p); p = rot * p * 2.03; a *= 0.5; }
+  return v;
+}
+
+// ---- background ------------------------------------------------------------
+
+float hash31(vec3 p) {
+  p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+  p += dot(p, p.yxz + 33.33);
+  return fract((p.x + p.y) * p.z);
+}
+
+float starLayer(vec3 dir, float scale, float thresh) {
+  // Hash 3D unit cells on the direction sphere directly — no atan/asin
+  // parameterization, so there is no meridian seam and no pole clustering.
+  // Each star is stored as a *direction* inside its cell and tested with
+  // angular (chord) distance, so the visible density matches a 2D uv grid;
+  // measuring 3D distance to a cell-volume point would only show stars that
+  // happen to sit near the sphere surface (~10x sparser).
+  vec3 p = dir * scale;
+  vec3 cell = floor(p);
+  float h = hash31(cell);
+  if (h < thresh) return 0.0;
+  // keep star directions ~0.2 cell units from cell faces so a single-cell
+  // lookup suffices (star angular radius is 0.09/scale, well under that)
+  vec3 starDir = normalize(cell + 0.2 + 0.6 * vec3(hash31(cell + 7.1), hash31(cell + 3.7), hash31(cell + 11.3)));
+  float d = length(dir - starDir);
+  float brightness = (h - thresh) / (1.0 - thresh);
+  return smoothstep(0.09 / scale, 0.0, d) * (0.25 + 0.75 * brightness * brightness);
+}
+
+vec3 background(vec3 dir) {
+  vec3 col = vec3(0.0);
+  col += vec3(1.00, 0.95, 0.90) * starLayer(dir, 38.0, 0.965);
+  col += vec3(0.80, 0.87, 1.00) * starLayer(dir, 74.0, 0.975) * 0.7;
+  col += vec3(1.00, 0.80, 0.65) * starLayer(dir, 130.0, 0.982) * 0.5;
+  // faint nebula — sum of two atan-free planar projections; a single
+  // atan-based UV would reintroduce a meridian seam and pole streaks
+  float n = fbm5(dir.xz * 1.8) * 0.5 + fbm5(dir.xy * 1.8 + 17.3) * 0.5;
+  col += vec3(0.08, 0.06, 0.14) * n * n * n * 1.4;
+  return col * uStarBright;
+}
+
+// ---- disk ------------------------------------------------------------------
+
+// approximate blackbody color: t in [0,1] from cool (red/orange) to hot (blue-white)
+vec3 tempColor(float t) {
+  t = clamp(t, 0.0, 1.0);
+  vec3 c = mix(vec3(0.9, 0.25, 0.05), vec3(1.0, 0.75, 0.40), smoothstep(0.0, 0.45, t));
+  c = mix(c, vec3(1.0, 0.97, 0.92), smoothstep(0.4, 0.75, t));
+  c = mix(c, vec3(0.75, 0.85, 1.15), smoothstep(0.7, 1.0, t));
+  return c;
+}
+
+// aa: 0..1 texture-detail retention. Fades turbulence/band contrast toward
+// the mean as the view becomes grazing, killing high-frequency aliasing/moiré
+// on the thin disk seen edge-on.
+vec3 diskSample(vec3 p, float aa, out float density) {
+  float rs = uRs;
+  float r = length(p.xz);
+  // No emission inside the horizon (ISCO auto-snap can place the inner edge below rs at high spin)
+  if (length(p) < rs) { density = 0.0; return vec3(0.0); }
+  float inner = uDiskInner * rs, outer = uDiskOuter * rs;
+
+  float radial = smoothstep(inner, inner * 1.6, r) * (1.0 - smoothstep(outer * 0.55, outer, r));
+  float vert = exp(-abs(p.y) / (uDiskThickness * rs));
+  density = radial * vert;
+  if (density <= 0.001) return vec3(0.0);
+
+  float ang = atan(p.z, p.x);
+  // Keplerian angular velocity Ω = sqrt(M/r³) = sqrt(rs/2)/r^1.5 (G = c = 1),
+  // plus a frame-dragging swirl that steepens toward the horizon for prograde spin
+  float omega = sqrt(rs / 2.0) / (r * sqrt(r)) * 2.5 * uDiskSpeed
+              + uSpin * uFrameDrag * 0.9 * pow(rs / r, 1.5);
+  // minus sign: pattern rotates toward increasing angle, matching the
+  // prograde Doppler velocity (-z, 0, x) and the frame-dragging rotation
+  float a2 = ang - uTime * omega;
+  vec2 q = vec2(cos(a2), sin(a2)) * r;
+
+  float turb = fbm3(q * uDiskNoise * 0.9 + 31.7);
+  float bands = 0.72 + 0.28 * sin(r * 2.4 - a2 * 2.0 + turb * 5.0);
+  // mean of turb*bands ≈ 0.44 * 0.72; blend toward it when grazing
+  float texture = mix(0.315, turb * bands, aa);
+
+  // temperature falls off outward: T ~ r^-3/4 normalized between inner/outer
+  float t = pow(inner / r, 0.75);
+  vec3 col = tempColor(t) * (0.35 + 1.9 * texture);
+
+  // relativistic doppler beaming + shift
+  if (uDoppler > 0.5) {
+    vec3 toCam = normalize(uCamPos - p);                 // only needed here
+    vec3 velDir = normalize(vec3(-p.z, 0.0, p.x));       // prograde orbit
+    float beta = sqrt(rs / (2.0 * r)) * 0.85;            // orbital speed (v/c)
+    float mu = dot(velDir, toCam);
+    float gamma = 1.0 / sqrt(max(1.0 - beta * beta, 1e-4));
+    float delta = 1.0 / (gamma * (1.0 - beta * mu));
+    col *= pow(clamp(delta, 0.15, 4.0), uBeaming);
+    col.rb *= clamp(vec2(pow(delta, -0.6), pow(delta, 0.9)), 0.3, 3.0); // red/blue tint
+  }
+  return col * uDiskBrightness * density;
+}
+
+// ---- main ------------------------------------------------------------------
+
+void main() {
+  vec2 ndc = (gl_FragCoord.xy / uResolution) * 2.0 - 1.0;
+  ndc.x *= uAspect;
+  vec3 rayDir = normalize(uCamFwd + uTanHalfFov * (ndc.x * uCamRight + ndc.y * uCamUp));
+
+  float rs = uRs;
+  vec3 pos = uCamPos;
+  vec3 vel = rayDir;
+
+  // conserved angular momentum magnitude (Schwarzschild)
+  vec3 h = cross(pos, vel);
+  float h2 = dot(h, h);
+
+  float rMin = 1e9;
+  vec3 col = vec3(0.0);
+  float trans = 1.0;
+  bool captured = false;
+
+  float startR = length(pos);
+  float escapeR = max(startR * 1.6, 60.0 * rs);
+
+  for (int i = 0; i < STEPS; i++) {
+    float r = length(pos);
+    rMin = min(rMin, r);
+    if (r < rs) { captured = true; break; }
+    if (r > escapeR && dot(pos, vel) > 0.0) break;
+
+    // adaptive step
+    float dt = clamp(0.11 * (r - rs) + 0.035, 0.02, 0.85);
+
+    // Sub-step when crossing the thin disk: the vertical density profile is
+    // much sharper than the march step, so midpoint samples straddling the
+    // plane alias into concentric bright/dark rings. Cap the step so its
+    // *vertical* displacement stays below the scale height; rays traveling
+    // nearly parallel to the plane (small |vel.y|) are left alone, which
+    // keeps edge-on rays from burning the step budget.
+    float dirY = abs(normalize(vel).y);
+    if (dirY > 0.05 && abs(pos.y) < dt + 3.0 * uDiskThickness * rs &&
+        length(pos.xz) < uDiskOuter * rs) {
+      dt = min(dt, max(0.35 * uDiskThickness * rs, 0.02) / dirY);
+    }
+
+    // geodesic bending: a = -1.5 * r_s * h^2 * pos / r^5  (weak-field null GR)
+    vec3 acc = -1.5 * uLens * rs * h2 * pos / (r * r * r * r * r);
+    vel += acc * dt;
+
+    // frame dragging: rotate photon around spin axis (Lense–Thirring fudge).
+    // Sign chosen so light is dragged prograde — the same sense as the disk orbit.
+    if (abs(uSpin) > 0.001 && uFrameDrag > 0.001) {
+      float w = uSpin * uFrameDrag * rs / (r * r * r);
+      float ca = cos(w * dt), sa = sin(w * dt);
+      mat3 rotY = mat3(ca, 0.0, sa,  0.0, 1.0, 0.0,  -sa, 0.0, ca);
+      pos = rotY * pos;
+      vel = rotY * vel;
+    }
+
+    vec3 prev = pos;
+    pos += vel * dt;
+
+    // volumetric disk sampling — cheap bounding test first: most raymarch
+    // steps are in empty space far above/below/outside the disk
+    float density;
+    vec3 mid = 0.5 * (prev + pos);
+    if (length(mid.xz) < uDiskOuter * rs && abs(mid.y) < uDiskThickness * rs * 6.0) {
+      // local grazing factor: ~1 when the ray crosses the disk plane steeply
+      // (face-on), → 0 when nearly parallel (edge-on). Lensing already bent vel.
+      float aa = smoothstep(0.03, 0.35, abs(normalize(vel).y));
+      vec3 emiss = diskSample(mid, aa, density);
+      if (density > 0.001) {
+        col += emiss * dt * trans;
+        trans *= exp(-density * 2.2 * dt);
+        if (trans < 0.01) break;
+      }
+    }
+  }
+
+  if (!captured) {
+    col += trans * background(normalize(vel));
+    // shadow-edge halo for rays that dipped closest to the horizon
+    float ring = exp(-max(rMin - 1.02 * rs, 0.0) / (0.12 * rs)) * smoothstep(rs, 1.02 * rs, rMin);
+    col += vec3(1.0, 0.85, 0.6) * ring * uGlow;
+  }
+
+  // tonemap + gamma
+  col = vec3(1.0) - exp(-col * uExposure);
+  col = pow(col, vec3(1.0 / 2.2));
+
+  // subtle vignette
+  vec2 vuv = gl_FragCoord.xy / uResolution - 0.5;
+  col *= 1.0 - 0.35 * dot(vuv, vuv);
+
+  gl_FragColor = vec4(col, 1.0);
+}
+`;
+
+const uniforms = {
+  uResolution:  { value: new THREE.Vector2() },
+  uCamPos:      { value: new THREE.Vector3() },
+  uCamRight:    { value: new THREE.Vector3() },
+  uCamUp:       { value: new THREE.Vector3() },
+  uCamFwd:      { value: new THREE.Vector3() },
+  uTanHalfFov:  { value: 0 },
+  uAspect:      { value: 1 },
+  uTime:        { value: 0 },
+  uRs:          { value: params.mass },
+  uLens:        { value: params.lensing },
+  uSpin:        { value: params.spin },
+  uFrameDrag:   { value: params.frameDrag },
+  uDiskInner:   { value: params.diskInner },
+  uDiskOuter:   { value: params.diskOuter },
+  uDiskThickness: { value: params.diskThickness },
+  uDiskBrightness: { value: params.diskBrightness },
+  uDiskNoise:   { value: params.diskNoise },
+  uDiskSpeed:   { value: params.diskSpeed },
+  uDoppler:     { value: params.doppler ? 1 : 0 },
+  uBeaming:     { value: params.beaming },
+  uExposure:    { value: params.exposure },
+  uStarBright:  { value: params.starBrightness },
+  uGlow:        { value: params.glow },
+};
+
+const material = new THREE.ShaderMaterial({ vertexShader, fragmentShader, uniforms, depthTest: false, depthWrite: false });
+scene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material));
+
+// ---------------------------------------------------------------------------
+// GUI
+// ---------------------------------------------------------------------------
+
+const hud = document.getElementById('hud');
+let fpsEl = null;
+
+function updateHud() {
+  const a = Math.min(params.spin, 0.998);
+  const iscoM = iscoRadiusM(a);          // in M
+  const iscoRs = iscoM / 2;              // in r_s
+  hud.innerHTML =
+    `<b>Black hole</b> &nbsp; M = ${params.mass.toFixed(2)} r<sub>s</sub> ` +
+    `(horizon ${params.mass.toFixed(2)}, photon sphere ${(1.5 * params.mass).toFixed(2)})<br>` +
+    `spin a* = ${a.toFixed(3)} &nbsp;·&nbsp; ISCO = ${iscoM.toFixed(2)} M = ${iscoRs.toFixed(2)} r<sub>s</sub><br>` +
+    `GPU: ${softwareGL ? 'software ⚠' : 'hardware'} &nbsp;·&nbsp; <span id="fps"></span>`;
+  fpsEl = document.getElementById('fps');
+}
+
+function refreshDiskInner() {
+  if (params.iscoAuto) {
+    params.diskInner = +(iscoRadiusM(Math.min(params.spin, 0.998)) / 2).toFixed(2);
+    gui.controllersRecursive().forEach(c => c.updateDisplay());
+  }
+}
+
+const gui = new GUI({ title: 'Black hole controls' });
+
+const fPhys = gui.addFolder('Physics');
+fPhys.add(params, 'mass', 0.4, 4.0, 0.05).name('mass (r_s)').onChange(v => { uniforms.uRs.value = v; updateHud(); });
+fPhys.add(params, 'spin', 0.0, 0.998, 0.001).name('spin a*').onChange(() => { refreshDiskInner(); updateHud(); });
+fPhys.add(params, 'iscoAuto').name('inner edge = ISCO').onChange(() => { if (params.iscoAuto) refreshDiskInner(); updateHud(); });
+fPhys.add(params, 'lensing', 0.0, 2.0, 0.01).name('lensing strength').onChange(v => uniforms.uLens.value = v);
+fPhys.add(params, 'frameDrag', 0.0, 2.0, 0.01).name('frame dragging').onChange(v => uniforms.uFrameDrag.value = v);
+
+const fDisk = gui.addFolder('Accretion disk');
+fDisk.add(params, 'diskInner', 1.6, 20, 0.1).name('inner radius (r_s)').listen()
+    .onChange(v => { params.iscoAuto = false; uniforms.uDiskInner.value = v; });
+fDisk.add(params, 'diskOuter', 4, 40, 0.5).name('outer radius (r_s)').onChange(v => uniforms.uDiskOuter.value = v);
+fDisk.add(params, 'diskThickness', 0.02, 1.0, 0.01).name('thickness').onChange(v => uniforms.uDiskThickness.value = v);
+fDisk.add(params, 'diskBrightness', 0.0, 6.0, 0.05).name('brightness').onChange(v => uniforms.uDiskBrightness.value = v);
+fDisk.add(params, 'diskNoise', 0.2, 5.0, 0.05).name('turbulence scale').onChange(v => uniforms.uDiskNoise.value = v);
+fDisk.add(params, 'diskSpeed', 0.0, 4.0, 0.05).name('rotation speed').onChange(v => uniforms.uDiskSpeed.value = v);
+fDisk.add(params, 'doppler').name('Doppler beaming').onChange(v => uniforms.uDoppler.value = v ? 1 : 0);
+fDisk.add(params, 'beaming', 0.0, 6.0, 0.1).name('beaming exponent').onChange(v => uniforms.uBeaming.value = v);
+
+const fRender = gui.addFolder('Rendering');
+fRender.add(params, 'exposure', 0.2, 4.0, 0.05).name('exposure').onChange(v => uniforms.uExposure.value = v);
+fRender.add(params, 'starBrightness', 0.0, 3.0, 0.05).name('star brightness').onChange(v => uniforms.uStarBright.value = v);
+fRender.add(params, 'glow', 0.0, 1.5, 0.01).name('photon ring glow').onChange(v => uniforms.uGlow.value = v);
+fRender.add(params, 'resolution', 0.3, 1.5, 0.05).name('render scale').onFinishChange(resize);
+fRender.add(params, 'timeScale', 0.0, 5.0, 0.05).name('time scale');
+fRender.add(params, 'paused').name('pause');
+fRender.add(params, 'autoRotate').name('auto-rotate camera').onChange(v => controls.autoRotate = v);
+
+const fPresets = gui.addFolder('Presets');
+Object.entries(presets).forEach(([name, fn]) =>
+  fPresets.add({ go: fn }, 'go').name(name));
+fPresets.add({ shot: () => {
+  renderer.render(scene, camera);
+  const a = document.createElement('a');
+  a.download = 'black-hole.png';
+  a.href = canvas.toDataURL('image/png');
+  a.click();
+}}, 'shot').name('Save screenshot');
+
+// Mark dirty on any GUI interaction so paused scenes still redraw.
+// (toDataURL in the screenshot button re-renders synchronously in the same
+// task, so preserveDrawingBuffer is not needed.)
+for (const evt of ['input', 'click']) gui.domElement.addEventListener(evt, () => { needsRender = true; });
+
+if (cleanMode) {
+  gui.domElement.style.display = 'none';
+  hud.style.display = 'none';
+  document.getElementById('hint').style.display = 'none';
+}
+
+// ---------------------------------------------------------------------------
+// Loop
+// ---------------------------------------------------------------------------
+
+function resize() {
+  const w = window.innerWidth, h = window.innerHeight;
+  const s = Math.min(window.devicePixelRatio || 1, 2) * params.resolution;
+  renderer.setPixelRatio(s);
+  renderer.setSize(w, h, false);
+  renderer.getDrawingBufferSize(uniforms.uResolution.value);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  uniforms.uTanHalfFov.value = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+  uniforms.uAspect.value = camera.aspect;
+  needsRender = true;
+}
+window.addEventListener('resize', resize);
+resize();
+
+refreshDiskInner();
+updateHud();
+if (params.iscoAuto) uniforms.uDiskInner.value = params.diskInner;
+
+const clock = new THREE.Clock();
+let simTime = 0;
+if (query.has('t')) simTime = parseFloat(query.get('t')) || 0; // seed for headless captures
+const mBasis = new THREE.Matrix4();
+
+let fpsCount = 0, fpsLast = performance.now();
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = clock.getDelta();
+  if (!params.paused) simTime += dt * params.timeScale;
+
+  controls.update(); // fires 'change' (→ needsRender) while damping/auto-rotating
+
+  // While paused with an idle camera there is nothing to redraw: skip the
+  // render entirely instead of burning a full raymarch every frame.
+  if (params.paused && !controls.autoRotate && !needsRender) return;
+  needsRender = false;
+
+  camera.updateMatrixWorld();
+
+  mBasis.copy(camera.matrixWorld);
+  mBasis.extractBasis(uniforms.uCamRight.value, uniforms.uCamUp.value, uniforms.uCamFwd.value);
+  uniforms.uCamFwd.value.multiplyScalar(-1); // camera looks down -Z
+  uniforms.uCamPos.value.copy(camera.position);
+  uniforms.uTime.value = simTime;
+  uniforms.uDiskInner.value = params.diskInner;
+  uniforms.uRs.value = params.mass;
+
+  renderer.render(scene, camera);
+
+  fpsCount++;
+  const now = performance.now();
+  if (now - fpsLast >= 500) {
+    if (fpsEl) fpsEl.textContent = (fpsCount * 1000 / (now - fpsLast)).toFixed(0) + ' fps';
+    fpsCount = 0; fpsLast = now;
+  }
+}
+
+controls.addEventListener('change', () => { needsRender = true; });
+animate();
+
+// ---- bench mode: ?bench=N renders N frames, result appended to the DOM ----
+if (query.has('bench')) {
+  const n = parseInt(query.get('bench')) || 60;
+  const gl = renderer.getContext();
+  let i = 0, sum = 0, worst = 0;
+  const t0 = performance.now();
+  (function benchFrame() {
+    if (i >= n) {
+      const el = document.createElement('div');
+      el.id = 'bench-result';
+      el.textContent = 'BENCH avg=' + (sum / n).toFixed(2) + 'ms worst=' + worst.toFixed(2) +
+        'ms frames=' + n + ' wall=' + (performance.now() - t0).toFixed(0) + 'ms gpu=' + glInfo;
+      document.body.appendChild(el);
+      return;
+    }
+    controls.update();
+    camera.updateMatrixWorld();
+    mBasis.copy(camera.matrixWorld);
+    mBasis.extractBasis(uniforms.uCamRight.value, uniforms.uCamUp.value, uniforms.uCamFwd.value);
+    uniforms.uCamFwd.value.multiplyScalar(-1);
+    uniforms.uCamPos.value.copy(camera.position);
+    uniforms.uTime.value = simTime;
+    simTime += 0.016;
+    if (i < 2) { renderer.render(scene, camera); gl.finish(); i++; requestAnimationFrame(benchFrame); return; }
+    const s = performance.now();
+    renderer.render(scene, camera);
+    gl.finish();
+    const e = performance.now() - s;
+    sum += e; worst = Math.max(worst, e); i++;
+    requestAnimationFrame(benchFrame);
+  })();
+}
+
+// Small hook for automation / debugging via the console or CDP.
+window.__bh = { renderer, scene, camera, params, uniforms, glInfo };
+</script>
+</body>
+</html>

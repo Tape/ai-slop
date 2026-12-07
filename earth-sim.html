@@ -1,0 +1,645 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Earth — 3D Simulation</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; }
+  body { -webkit-font-smoothing: antialiased; }
+  #scene { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+
+  .glass {
+    background: rgba(10, 14, 22, .55);
+    -webkit-backdrop-filter: blur(12px) saturate(140%);
+    backdrop-filter: blur(12px) saturate(140%);
+    border: 1px solid rgba(255, 255, 255, .08);
+    border-radius: 12px;
+    color: #aebfd4;
+  }
+
+  #hud {
+    position: fixed; left: 14px; bottom: 14px; font-size: 12px; line-height: 1.65;
+    pointer-events: none; padding: 10px 14px;
+    font-variant-numeric: tabular-nums;
+  }
+  #hud b { color: #e3ecf7; font-weight: 600; }
+
+  #panel {
+    position: fixed; top: 14px; right: 14px; width: 232px;
+    padding: 12px 14px; font-size: 12px;
+  }
+  #panel h1 {
+    margin: 0 0 8px; font-size: 13px; font-weight: 600; color: #e3ecf7;
+    letter-spacing: .02em;
+  }
+  #panel label { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 7px 0; cursor: pointer; }
+  #panel select, #panel button {
+    background: rgba(255, 255, 255, .07); color: #c6d2e2; border: 1px solid rgba(255, 255, 255, .1);
+    border-radius: 7px; font-size: 11.5px; padding: 4px 8px; cursor: pointer;
+    font-family: inherit;
+  }
+  #panel select:hover, #panel button:hover { background: rgba(255, 255, 255, .13); }
+  #panel .row { display: flex; gap: 8px; margin-top: 10px; }
+  #panel .row button { flex: 1; }
+  #panel input[type=checkbox] { accent-color: #6ea8fe; }
+  #panel hr { border: none; border-top: 1px solid rgba(255, 255, 255, .08); margin: 10px 0; }
+
+  #hint {
+    position: fixed; left: 50%; transform: translateX(-50%); bottom: 14px;
+    color: #8b98ad; font-size: 11px; letter-spacing: .03em; pointer-events: none;
+    padding: 6px 14px; border-radius: 999px;
+  }
+  #loading {
+    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    color: #c6d2e2; font-size: 13px; letter-spacing: .04em; background: #000;
+    transition: opacity .6s; z-index: 50;
+  }
+  #loading.done { opacity: 0; pointer-events: none; }
+</style>
+</head>
+<body>
+<canvas id="scene"></canvas>
+
+<div id="loading">Loading Earth textures…</div>
+
+<div id="hud" class="glass">
+  <div><b id="utc">—</b></div>
+  <div>Sun overhead: <b id="subsolar">—</b></div>
+  <div>Season: <b id="season">—</b></div>
+</div>
+
+<div id="panel" class="glass">
+  <h1>Earth Simulation</h1>
+  <label>Time speed
+    <select id="speed">
+      <option value="1" selected>Real time</option>
+      <option value="0">Paused</option>
+      <option value="60">1 min / s</option>
+      <option value="3600">1 hour / s</option>
+      <option value="86400">1 day / s</option>
+      <option value="-3600">1 hour / s (back)</option>
+    </select>
+  </label>
+  <div class="row"><button id="now">Sync to now</button></div>
+  <hr>
+  <label>Clouds <input type="checkbox" id="clouds" checked></label>
+  <label>Atmosphere <input type="checkbox" id="atmo" checked></label>
+  <label>Stars <input type="checkbox" id="stars" checked></label>
+  <label>Auto-orbit camera <input type="checkbox" id="autorotate"></label>
+</div>
+
+<div id="hint" class="glass">drag to orbit · scroll to zoom · right-drag to pan</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const DEG = Math.PI / 180;
+
+// ---------------------------------------------------------------- renderer
+const canvas = document.getElementById('scene');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.1;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.01, 4000);
+camera.position.set(0.9, 0.7, 3.1);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.06;
+controls.rotateSpeed = 0.5;
+controls.minDistance = 1.3;
+controls.maxDistance = 30;
+controls.autoRotateSpeed = 0.4;
+
+// ------------------------------------------------------------- solar math
+// Low-precision solar ephemeris (good to ~0.01°) giving the subsolar point
+// and Greenwich sidereal time for a given instant — this drives both the
+// Sun's direction and the Earth's rotation, so the terminator is accurate.
+function celestial(dateMs) {
+  const JD = dateMs / 86400000 + 2440587.5;
+  const n = JD - 2451545.0;                                   // days since J2000
+
+  const L = 280.460 + 0.9856474 * n;                          // mean longitude
+  const g = (357.528 + 0.9856003 * n) * DEG;                  // mean anomaly
+  const lambda = (L + 1.915 * Math.sin(g) + 0.020 * Math.sin(2 * g)) * DEG; // ecliptic longitude
+  const eps = (23.4393 - 2.56e-7 * n) * DEG;                  // obliquity of the ecliptic
+
+  const ra  = Math.atan2(Math.cos(eps) * Math.sin(lambda), Math.cos(lambda)); // Sun right ascension
+  const dec = Math.asin(Math.sin(eps) * Math.sin(lambda));                    // Sun declination
+
+  const gmst = ((280.46061837 + 360.98564736629 * n) % 360) * DEG;            // Greenwich mean sidereal time
+
+  return { ra, dec, gmst, n };
+}
+
+// Equirectangular texture mapping matching THREE.SphereGeometry UVs:
+// lon 0 (Greenwich) maps to +X, lon 90°E to -Z, north pole to +Y.
+function latLonToVec3(latDeg, lonDeg, out = new THREE.Vector3()) {
+  const phi = (lonDeg + 180) * DEG;
+  const lat = latDeg * DEG;
+  return out.set(
+    -Math.cos(lat) * Math.cos(phi),
+     Math.sin(lat),
+     Math.cos(lat) * Math.sin(phi)
+  );
+}
+
+// ---------------------------------------------------------------- textures
+const manager = new THREE.LoadingManager(() => {
+  document.getElementById('loading').classList.add('done');
+});
+const loader = new THREE.TextureLoader(manager);
+loader.setCrossOrigin('anonymous');
+
+function loadTex(url, srgb) {
+  const t = loader.load(url);
+  t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  t.wrapS = THREE.RepeatWrapping;
+  if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+const dayMap   = loadTex('https://unpkg.com/three-globe@2.31.0/example/img/earth-blue-marble.jpg', true);
+const nightMap = loadTex('https://unpkg.com/three-globe@2.31.0/example/img/earth-night.jpg', true);
+const waterMap = loadTex('https://unpkg.com/three-globe@2.31.0/example/img/earth-water.png', false);
+
+// --------------------------------------------- procedural cloud noise (GLSL)
+// 3D simplex noise + domain-warped fbm, evaluated per-pixel in sphere-direction
+// space: resolution is unbounded and there is no UV pole pinching.
+const CLOUD_NOISE_GLSL = /* glsl */`
+  vec3 mod289(vec3 x){ return x - floor(x * (1.0/289.0)) * 289.0; }
+  vec4 mod289(vec4 x){ return x - floor(x * (1.0/289.0)) * 289.0; }
+  vec4 permute(vec4 x){ return mod289(((x*34.0)+1.0)*x); }
+  vec4 taylorInvSqrt(vec4 r){ return 1.79284291400159 - 0.85373472095314 * r; }
+
+  float snoise(vec3 v) {
+    const vec2 C = vec2(1.0/6.0, 1.0/3.0);
+    const vec4 D = vec4(0.0, 0.5, 1.0, 2.0);
+    vec3 i  = floor(v + dot(v, C.yyy));
+    vec3 x0 = v - i + dot(i, C.xxx);
+    vec3 g  = step(x0.yzx, x0.xyz);
+    vec3 l  = 1.0 - g;
+    vec3 i1 = min(g.xyz, l.zxy);
+    vec3 i2 = max(g.xyz, l.zxy);
+    vec3 x1 = x0 - i1 + C.xxx;
+    vec3 x2 = x0 - i2 + C.yyy;
+    vec3 x3 = x0 - D.yyy;
+    i = mod289(i);
+    vec4 p = permute(permute(permute(
+              i.z + vec4(0.0, i1.z, i2.z, 1.0))
+            + i.y + vec4(0.0, i1.y, i2.y, 1.0))
+            + i.x + vec4(0.0, i1.x, i2.x, 1.0));
+    float n_ = 0.142857142857;
+    vec3 ns = n_ * D.wyz - D.xzx;
+    vec4 j  = p - 49.0 * floor(p * ns.z * ns.z);
+    vec4 x_ = floor(j * ns.z);
+    vec4 y_ = floor(j - 7.0 * x_);
+    vec4 x  = x_ * ns.x + ns.yyyy;
+    vec4 y  = y_ * ns.x + ns.yyyy;
+    vec4 h  = 1.0 - abs(x) - abs(y);
+    vec4 b0 = vec4(x.xy, y.xy);
+    vec4 b1 = vec4(x.zw, y.zw);
+    vec4 s0 = floor(b0)*2.0 + 1.0;
+    vec4 s1 = floor(b1)*2.0 + 1.0;
+    vec4 sh = -step(h, vec4(0.0));
+    vec4 a0 = b0.xzyw + s0.xzyw*sh.xxyy;
+    vec4 a1 = b1.xzyw + s1.xzyw*sh.zzww;
+    vec3 p0 = vec3(a0.xy, h.x);
+    vec3 p1 = vec3(a0.zw, h.y);
+    vec3 p2 = vec3(a1.xy, h.z);
+    vec3 p3 = vec3(a1.zw, h.w);
+    vec4 norm = taylorInvSqrt(vec4(dot(p0,p0), dot(p1,p1), dot(p2,p2), dot(p3,p3)));
+    p0 *= norm.x; p1 *= norm.y; p2 *= norm.z; p3 *= norm.w;
+    vec4 m = max(0.6 - vec4(dot(x0,x0), dot(x1,x1), dot(x2,x2), dot(x3,x3)), 0.0);
+    m = m * m;
+    return 42.0 * dot(m*m, vec4(dot(p0,x0), dot(p1,x1), dot(p2,x2), dot(p3,x3)));
+  }
+
+  float fbmN(vec3 p, int octaves) {
+    float a = 0.5, s = 0.0;
+    for (int i = 0; i < 6; i++) {
+      if (i >= octaves) break;
+      s += a * snoise(p);
+      p = p * 2.02 + vec3(19.7, 7.3, 3.1);
+      a *= 0.5;
+    }
+    return s;
+  }
+
+  // billow fbm: accumulating |noise| gives the puffy, cauliflower silhouette
+  // of real convective cloud instead of smooth isotropic blobs (~0..1 range)
+  float billow(vec3 p, int octaves) {
+    float a = 0.5, s = 0.0;
+    for (int i = 0; i < 6; i++) {
+      if (i >= octaves) break;
+      s += a * abs(snoise(p));
+      p = p * 2.13 + vec3(11.5, 3.9, 7.7);
+      a *= 0.55;
+    }
+    return s * 1.6;
+  }
+
+  vec3 rotY(vec3 p, float a) {
+    float c = cos(a), s = sin(a);
+    return vec3(c*p.x + s*p.z, p.y, -s*p.x + c*p.z);
+  }
+
+  // cloud coverage 0..1 for a world-space fragment direction.
+  // cloudOffset is a fraction of a full turn (relative drift vs. the surface).
+  // detOut receives the raw convective detail value for shading.
+  float cloudDensity(vec3 dirWorld, float cloudOffset, int octaves, out float detOut) {
+    vec3 p = rotY(normalize(dirWorld), cloudOffset * 6.28318530718);
+    // squash the latitude axis so features stretch into east-west zonal bands
+    // broad weather mask: slow signed fbm decides WHERE cloud fields form;
+    // sharpened so regions are either fully overcast or nearly clear, and the
+    // latitude axis is squashed so synoptic systems stretch east-west
+    float mask = fbmN(vec3(p.x, p.y * 2.2, p.z) * 2.1, 4) * 0.5 + 0.5;
+    float synoptic = smoothstep(0.38, 0.74, mask);
+    // puffy convective detail, gently steered by the mask (small warp only —
+    // large warp amplitudes turn the field into spilled paint)
+    vec3 dp = vec3(p.x, p.y * 2.6, p.z) * 6.2 + 0.5 * mask;
+    float det = billow(dp, octaves);
+    detOut = clamp(det, 0.0, 1.0);
+    // shape uses only the lower-octave billow: full-frequency detail would
+    // carve inky filaments out of cloud interiors; it belongs in shading only
+    float d = synoptic * 0.62 + billow(dp, 4) * 0.38;
+    // climate bands: ITCZ at the equator, mid-latitude storm tracks near 60deg,
+    // subtropical high-pressure clearing near 30deg
+    float lat   = asin(clamp(p.y, -1.0, 1.0));
+    float itcz  = exp(-pow(lat / 0.20, 2.0));
+    float storm = exp(-pow((abs(lat) - 1.05) / 0.32, 2.0));
+    float horse = 1.0 - 0.55 * exp(-pow((abs(lat) - 0.55) / 0.22, 2.0));
+    float cov   = clamp(0.22 + 0.46*itcz + 0.42*storm, 0.0, 1.0) * horse;
+    float thr   = mix(0.70, 0.40, cov);
+    return smoothstep(thr, thr + 0.24, d);
+  }
+  float cloudDensity(vec3 dirWorld, float cloudOffset, int octaves) {
+    float unused;
+    return cloudDensity(dirWorld, cloudOffset, octaves, unused);
+  }
+`;
+
+// ------------------------------------------------------------------- stars
+{
+  const N = 6500;
+  const pos = new Float32Array(N * 3);
+  const col = new Float32Array(N * 3);
+  const v = new THREE.Vector3();
+  for (let i = 0; i < N; i++) {
+    // uniform distribution on a sphere
+    v.randomDirection().multiplyScalar(1200);
+    pos.set([v.x, v.y, v.z], i * 3);
+    // magnitude-ish distribution + subtle colour temperature variety
+    const b = 0.25 + 0.75 * Math.pow(Math.random(), 3);
+    const warm = Math.random();
+    col.set([b, b * (0.92 + 0.08 * warm), b * (0.85 + 0.15 * (1 - warm))], i * 3);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  var stars = new THREE.Points(geo, new THREE.PointsMaterial({
+    size: 1.6, sizeAttenuation: false, vertexColors: true,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
+  }));
+  scene.add(stars);
+}
+
+// ------------------------------------------------------------ sun sprite
+const sunSprite = (() => {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const ctx = c.getContext('2d');
+  const grad = ctx.createRadialGradient(128, 128, 0, 128, 128, 128);
+  grad.addColorStop(0.00, 'rgba(255, 252, 240, 1)');
+  grad.addColorStop(0.08, 'rgba(255, 244, 214, 0.9)');
+  grad.addColorStop(0.25, 'rgba(255, 220, 160, 0.28)');
+  grad.addColorStop(0.60, 'rgba(255, 200, 130, 0.06)');
+  grad.addColorStop(1.00, 'rgba(255, 200, 130, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 256, 256);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: tex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true
+  }));
+  sprite.scale.setScalar(120);
+  scene.add(sprite);
+  return sprite;
+})();
+
+// -------------------------------------------------------------- the Earth
+const earthGroup = new THREE.Group();          // rotated by GMST each frame
+scene.add(earthGroup);
+
+const sunDirection = new THREE.Vector3(1, 0, 0);   // world-space, updated per frame
+const sharedUniforms = {
+  sunDirection: { value: sunDirection },
+  cloudOffset:  { value: 0 }
+};
+
+// ---- surface
+const earthMat = new THREE.ShaderMaterial({
+  uniforms: {
+    dayMap:   { value: dayMap },
+    nightMap: { value: nightMap },
+    waterMap: { value: waterMap },
+    ...sharedUniforms
+  },
+  vertexShader: /* glsl */`
+    varying vec2 vUv;
+    varying vec3 vNormalW;
+    varying vec3 vPosW;
+    varying vec3 vPosL;
+    void main() {
+      vUv = uv;
+      vPosL = position;                    // earth-local direction, for clouds
+      vNormalW = normalize(mat3(modelMatrix) * normal);
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vPosW = wp.xyz;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }
+  `,
+  fragmentShader: /* glsl */`
+    uniform sampler2D dayMap;
+    uniform sampler2D nightMap;
+    uniform sampler2D waterMap;
+    uniform float cloudOffset;
+    uniform vec3 sunDirection;
+    varying vec2 vUv;
+    varying vec3 vNormalW;
+    varying vec3 vPosW;
+    varying vec3 vPosL;
+
+    ${CLOUD_NOISE_GLSL}
+
+    void main() {
+      vec3 N = normalize(vNormalW);
+      vec3 V = normalize(cameraPosition - vPosW);
+      vec3 L = normalize(sunDirection);
+
+      float cosSun = dot(N, L);
+      float water  = texture2D(waterMap, vUv).r;
+      vec3  day    = texture2D(dayMap, vUv).rgb;
+      vec3  night  = texture2D(nightMap, vUv).rgb;
+
+      // soft cloud shadows on the surface: sample the same procedural field in
+      // EARTH-LOCAL space, so shadows stay registered with the rotating clouds
+      float cloud = cloudDensity(normalize(vPosL), cloudOffset, 3);
+      day *= 1.0 - cloud * 0.35 * clamp(cosSun, 0.0, 1.0);
+
+      // diffuse lighting with a wrapped terminator (atmospheric refraction/scattering
+      // softens the day-night boundary)
+      float dayAmt   = smoothstep(-0.18, 0.12, cosSun);
+      float sunHaze  = smoothstep(-0.12, 0.30, cosSun);   // how strongly the air column is lit
+      float diffuse  = clamp(cosSun, 0.0, 1.0);
+      vec3  lit      = day * (0.015 + 1.30 * pow(diffuse, 1.15));
+
+      // sun glint off the oceans (Blinn-Phong, only on water)
+      vec3  H    = normalize(L + V);
+      float spec = pow(clamp(dot(N, H), 0.0, 1.0), 900.0) * water * dayAmt;
+      lit += vec3(1.0, 0.96, 0.82) * spec * 1.2;
+
+      // NOTE: the ground itself gets no warm terminator tint — in orbital
+      // photography the light-to-dark transition is direct; the only orange
+      // is on cloud tops catching the low sun (handled in the cloud shader).
+      // rim remains for the haze/airglow terms below.
+
+      // aerial perspective: in-scattered light through the air column between the
+      // camera and the ground. Grazing (near-horizon) rays traverse far more
+      // atmosphere than nadir rays, so the veil thickens toward the limb.
+      float m     = clamp(dot(N, V), 0.0, 1.0);           // 1 at nadir, 0 at the limb
+      float RA    = 1.0157;                                // Kármán line, 100 km up
+      float chord = sqrt(max(RA * RA - 1.0 + m * m, 0.0)) - m;
+      float veil  = 1.0 - exp(-chord * 3.4);
+      vec3  hazeCol = mix(vec3(0.008, 0.015, 0.035),
+                          vec3(0.36, 0.52, 0.90), sunHaze);
+      hazeCol += vec3(0.90, 0.35, 0.12) * smoothstep(0.12, 0.0, abs(cosSun)) * 0.04 * sunHaze;
+      lit = mix(lit, hazeCol, veil);
+
+      // faint blue airglow rim on the sunlit limb
+      float fres = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.5);
+      lit += vec3(0.16, 0.34, 0.85) * fres * dayAmt * 0.40;
+
+      // city lights on the night side, with a hint of earthshine
+      vec3 lights = night * vec3(1.0, 0.82, 0.58) * 1.7 * (1.0 - dayAmt) * (1.0 - veil * 0.75);
+      vec3 earthshine = day * 0.02 * vec3(0.4, 0.55, 0.9) * (1.0 - dayAmt);
+
+      gl_FragColor = vec4(lit + lights + earthshine, 1.0);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }
+  `
+});
+const earth = new THREE.Mesh(new THREE.SphereGeometry(1, 128, 128), earthMat);
+earthGroup.add(earth);
+
+// ---- clouds
+const cloudMat = new THREE.ShaderMaterial({
+  uniforms: sharedUniforms,
+  transparent: true,
+  depthWrite: false,
+  vertexShader: /* glsl */`
+    varying vec2 vUv;
+    varying vec3 vNormalW;
+    varying vec3 vPosW;
+    varying vec3 vPosL;
+    void main() {
+      vUv = uv;
+      vPosL = position;                    // earth-local direction, for clouds
+      vNormalW = normalize(mat3(modelMatrix) * normal);
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vPosW = wp.xyz;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }
+  `,
+  fragmentShader: /* glsl */`
+    uniform float cloudOffset;
+    uniform vec3 sunDirection;
+    varying vec2 vUv;
+    varying vec3 vNormalW;
+    varying vec3 vPosW;
+    varying vec3 vPosL;
+
+    ${CLOUD_NOISE_GLSL}
+
+    void main() {
+      float det;
+      // sampled in EARTH-LOCAL space: clouds ride along with the planet
+      float density = cloudDensity(normalize(vPosL), cloudOffset, 5, det);
+      float cosSun = dot(normalize(vNormalW), normalize(sunDirection));
+      vec3 V = normalize(cameraPosition - vPosW);
+      float rim = pow(1.0 - clamp(dot(normalize(vNormalW), V), 0.0, 1.0), 2.0);
+
+      float lit = 0.03 + 1.15 * clamp(cosSun, 0.0, 1.0);
+      // interior shading: denser billow cores read brighter, thin edges dimmer
+      vec3 col = vec3(lit * (0.74 + 0.42 * det));
+      // clouds catch the red of a low sun near the terminator
+      float twilight = smoothstep(0.12, 0.005, abs(cosSun)) * smoothstep(-0.15, -0.01, cosSun);
+      col += vec3(0.95, 0.40, 0.15) * twilight * (0.10 + 0.32 * rim);
+
+      // light aerial-perspective veil on grazing cloud views
+      float Nc    = dot(normalize(vNormalW), V);
+      float m     = clamp(Nc, 0.0, 1.0);
+      float chord = sqrt(max(1.0157 * 1.0157 - 1.0 + m * m, 0.0)) - m;
+      col = mix(col, vec3(0.28, 0.42, 0.82) * smoothstep(-0.12, 0.30, cosSun) + 0.02,
+                (1.0 - exp(-chord * 2.6)) * 0.5);
+
+      gl_FragColor = vec4(col, density * (0.72 + 0.28 * det));
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }
+  `
+});
+const clouds = new THREE.Mesh(new THREE.SphereGeometry(1.004, 128, 128), cloudMat);
+earthGroup.add(clouds);
+
+// ---- atmosphere (outer shell, back faces, additive scattering)
+const atmoMat = new THREE.ShaderMaterial({
+  uniforms: { ...sharedUniforms },
+  side: THREE.BackSide,
+  transparent: true,
+  depthWrite: false,
+  blending: THREE.AdditiveBlending,
+  vertexShader: /* glsl */`
+    varying vec3 vNormalW;
+    varying vec3 vPosW;
+    void main() {
+      vNormalW = normalize(mat3(modelMatrix) * normal);
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vPosW = wp.xyz;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }
+  `,
+  fragmentShader: /* glsl */`
+    uniform vec3 sunDirection;
+    varying vec3 vNormalW;
+    varying vec3 vPosW;
+    void main() {
+      vec3 rd = normalize(vPosW - cameraPosition);
+      // closest approach of the view ray to Earth's centre — this is the
+      // effective path length through the atmosphere slab: 1.0 at the limb,
+      // growing outward. Exponential falloff reproduces the thin bright halo
+      // seen from orbit.
+      // NOTE: distance from Earth's centre to the view ray. Must cross vPosW
+      // with rd — crossing the fragment's offset-from-camera (parallel to rd)
+      // would be identically zero.
+      float b = length(cross(vPosW, rd));
+      // falloff matched to the shell: near-peak at the surface, decaying
+      // smoothly to exactly zero at the top so the halo fades into space
+      // with no hard geometric edge
+      float h    = max(b - 1.0, 0.0);
+      float glow = exp(-h / 0.011);              // Rayleigh-ish scale height ~70 km
+      glow *= 1.0 - smoothstep(0.018, 0.030, h); // gone well before the shell top
+
+      vec3 N = normalize(vPosW);                // radial direction at this slice
+      vec3 L = normalize(sunDirection);
+      float cosSun = dot(N, L);
+      float dayAmt = smoothstep(-0.30, 0.10, cosSun);
+
+      // Rayleigh-ish blue, whiter where the path is shortest (at the limb)
+      vec3 dayCol = mix(vec3(0.05, 0.18, 0.85), vec3(0.25, 0.50, 1.0), glow);
+      dayCol *= 0.55 + 0.45 * clamp(cosSun, 0.0, 1.0);
+      // orange scatter where the sun grazes the terminator
+      float sunset = smoothstep(0.07, 0.0, abs(cosSun + 0.02));
+      vec3 nightCol = vec3(0.004, 0.008, 0.02);   // faint night airglow
+
+      vec3 col = mix(nightCol, dayCol, dayAmt) + vec3(1.0, 0.35, 0.12) * sunset * 0.012;
+      col *= glow * 2.6;
+
+      gl_FragColor = vec4(col, 1.0);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }
+  `
+});
+const atmosphere = new THREE.Mesh(new THREE.SphereGeometry(1.03, 128, 128), atmoMat);  // shell out to ~190 km; density falls to zero inside it
+scene.add(atmosphere);   // stays axis-aligned with the world; Earth spin doesn't affect it
+
+// --------------------------------------------------------------------- UI
+const $ = id => document.getElementById(id);
+$('speed').addEventListener('change', e => {});   // read per-frame
+$('now').addEventListener('click', () => { simTime = Date.now(); });
+$('clouds').addEventListener('change', e => { clouds.visible = e.target.checked; });
+$('atmo').addEventListener('change', e => { atmosphere.visible = e.target.checked; });
+$('stars').addEventListener('change', e => { stars.visible = e.target.checked; });
+$('autorotate').addEventListener('change', e => { controls.autoRotate = e.target.checked; });
+
+const utcEl = $('utc'), subEl = $('subsolar'), seasonEl = $('season');
+function seasonFor(northDec, month) {
+  const m = ['Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec', 'Jan', 'Feb'][month];
+  if (m === 'Mar' || m === 'Sep') return 'Equinox';
+  if ((m === 'Jun' && northDec > 0) || (m === 'Dec' && northDec < 0)) return 'Solstice';
+  return '—';
+}
+
+function updateSun(dateMs) {
+  const { ra, dec, gmst } = celestial(dateMs);
+  earthGroup.rotation.y = gmst;
+  latLonToVec3(dec / DEG, ra / DEG, sunDirection);          // Sun in world frame
+  sunSprite.position.copy(sunDirection).multiplyScalar(600);
+
+  // HUD (throttled by caller)
+  const d = new Date(dateMs);
+  utcEl.textContent = d.toUTCString().replace('GMT', 'UTC');
+  let subLon = (ra / DEG - gmst / DEG + 540) % 360 - 180;   // subsolar longitude
+  const latStr = `${Math.abs(dec / DEG).toFixed(1)}°${dec >= 0 ? 'N' : 'S'}`;
+  const lonStr = `${Math.abs(subLon).toFixed(1)}°${subLon >= 0 ? 'E' : 'W'}`;
+  subEl.textContent = `${latStr}, ${lonStr}`;
+  seasonEl.textContent = seasonFor(dec / DEG, d.getUTCMonth());
+}
+
+// ------------------------------------------------------------------ loop
+let simTime = Date.now();
+let simElapsedMs = 0;               // simulated time since load; drives cloud drift
+let last = performance.now();
+let hudTimer = 0;
+
+updateSun(simTime);
+
+renderer.setAnimationLoop(() => {
+  const now = performance.now();
+  const dt = Math.min((now - last) / 1000, 0.1);
+  last = now;
+
+  const speed = parseFloat($('speed').value);
+  simTime += dt * speed * 1000;
+
+  updateSun(simTime);
+
+  // clouds drift relative to the ground at a representative zonal wind speed
+  // (~15 m/s at the equator => one circuit in ~31 days), and the drift runs on
+  // SIMULATED time so it scales with the speed dial (and reverses in reverse)
+  simElapsedMs += dt * speed * 1000;
+  earthMat.uniforms.cloudOffset.value = simElapsedMs / (31 * 86400000);
+
+  hudTimer += dt;
+  if (hudTimer > 0.2) { hudTimer = 0; updateSun(simTime); }
+
+  controls.update();
+  renderer.render(scene, camera);
+});
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
